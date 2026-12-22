@@ -99,7 +99,7 @@ header h1{font-size:1.02rem;margin:0;font-weight:800;white-space:nowrap}
 .fig{padding:10px 12px;box-shadow:inset -1px -1px 0 var(--border)}
 .fig span{display:block;font-size:.64rem;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted)}
 .fig b{display:block;font-size:1.5rem;font-weight:800;line-height:1.15;margin:3px 0 2px}
-.fig small{display:block;font-size:.72rem;font-weight:600;color:var(--text-muted)}
+.nw{white-space:nowrap}.fig small{display:block;font-size:.72rem;font-weight:600;color:var(--text-muted)}
 .fig.key{background:var(--brand-wash)}.fig.key b{color:var(--brand)}
 .fig.sm b{font-size:1.1rem;line-height:1.3}
 .more{padding:2px 14px}
@@ -155,8 +155,9 @@ table.et small{color:var(--text-muted);font-size:.72rem}
   <li>True count is running count ÷ decks left (using your estimation setting), rounded per your setting. It sets the bet before the deal and is checked again at every playing decision. Face-up cards count as soon as they're dealt; the hole card counts when it's turned.</li>
   <li>Other players play basic strategy and use up cards. Sit out: a stand-in plays your seat while you’re out, so the shoe moves at the same pace. Back-count: you watch until the count reaches your entry point, sit down, and leave when it drops below your exit point. No mid-shoe entry: you play from the shuffle and once you leave, you’re out until the next one. Hands you don’t bet still count as hands dealt. With 2 spots, each spot bets your chosen share of the ramp bet.</li>
   <li>One card is burned per shoe. The shuffle happens at the cut card, after the round in progress. The cut card costs a basic-strategy player about 0.05–0.1% compared with a fresh shoe every hand.</li>
-  <li>Lifetime risk of ruin uses e^(−2 · EV · bankroll / σ²) with per-hand EV and σ. "Runs that hit $0" counts runs whose bankroll touched zero during the simulated hands; those runs keep playing on the chart.</li>
-  <li>Each run is drawn from up to 500 points. The average and σ bands are taken across runs at each point.</li>
+  <li>A run can only bet the money it has. If the bankroll is smaller than the ramp’s bet, it bets what’s left, and doubles, splits and insurance are cut to what it can cover. Once it can’t cover the lowest bet in your ramp it’s broke: the line ends there, and it counts as broke in the average, the σ bands and the final bankroll figures.</li>
+  <li>EV per hour, win rate, DI and the edge table describe the game at your full ramp, so they use every hand dealt, including the hands after a run goes broke. Lifetime risk of ruin comes from the same EV and σ: e^(−2 · EV · bankroll / σ²).</li>
+  <li>Each run is drawn from up to 500 points. The average and σ bands are taken across runs at each point, and the bands stop at $0 because a bankroll can’t go lower.</li>
  </ul></details></div>
 </section>
 
@@ -640,17 +641,17 @@ function simulateRuns(cfg,nRuns,seed,onProgress){
     }
     return nh;
   }
-  const fv=new Int32Array(16),fm=new Uint8Array(16),fs=new Uint8Array(16),fk=new Uint8Array(16),rs=new Float64Array(2);
-  // one round: other players first, then your spot(s); results per spot land in rs
+  const fv=new Int32Array(16),fm=new Uint8Array(16),fs=new Uint8Array(16),fk=new Uint8Array(16),rs=new Float64Array(2),ar=new Float64Array(2);
+  // one round: other players first, then your spot(s); results per spot land in rs, units put at risk in ar
   function playRound(absent,nSp){
     const np=absent?0:nSp,ns=nOthers+np;
     for(let s=0;s<ns;s++)sc1[s]=draw(true);
     const up=draw(true);
     for(let s=0;s<ns;s++)sc2[s]=draw(true);
     const hole=draw(false);
-    rs[0]=0;rs[1]=0;
+    rs[0]=0;rs[1]=0;ar[0]=1;ar[1]=1;
     let insOK=false;
-    if(np&&up===1&&useIns){const t=tcNow();insOK=insC?insAt(t)>0:t>=3;}
+    if(np&&up===1&&useIns){const t=tcNow();insOK=insC?insAt(t)>0:t>=3;if(insOK){ar[0]=1.5;ar[1]=1.5;}}
     if((up===1&&hole===10)||(up===10&&hole===1)){rc+=tag[hole];for(let k=0;k<np;k++){const a=sc1[nOthers+k],b=sc2[nOthers+k];rs[k]=((a===1&&b===10)||(a===10&&b===1))?0:-1;if(insOK)rs[k]+=1;}return;}
     if(insOK)for(let k=0;k<np;k++)rs[k]-=0.5;
     let live=0,nf=0;
@@ -658,8 +659,8 @@ function simulateRuns(cfg,nRuns,seed,onProgress){
     for(let k=0;k<np;k++){
       const a=sc1[nOthers+k],b=sc2[nOthers+k];
       if((a===1&&b===10)||(a===10&&b===1)){rs[k]+=bjPay;continue;}
-      const nh=playSeat(a,b,up,true);
-      for(let j=0;j<nh;j++){const t=hTot[j];fv[nf]=(hAce[j]&&t+10<=21)?t+10:t;fm[nf]=hM[j];fs[nf]=hSt[j];fk[nf]=k;nf++;if(hSt[j]===0)live++;}
+      const nh=playSeat(a,b,up,true);ar[k]--;
+      for(let j=0;j<nh;j++){ar[k]+=hM[j];const t=hTot[j];fv[nf]=(hAce[j]&&t+10<=21)?t+10:t;fm[nf]=hM[j];fs[nf]=hSt[j];fk[nf]=k;nf++;if(hSt[j]===0)live++;}
     }
     rc+=tag[hole];
     let dTot=up+hole,dAce=up===1||hole===1,dv=0;
@@ -668,12 +669,14 @@ function simulateRuns(cfg,nRuns,seed,onProgress){
   }
   const hands=cfg.hands|0,step=Math.max(1,Math.ceil(hands/(cfg.maxPts||500)));
   const nS=Math.floor(hands/step)+1+(hands%step?1:0);
-  const samples=new Float32Array(nRuns*nS),finals=new Float64Array(nRuns),mins=new Float64Array(nRuns);
+  const samples=new Float32Array(nRuns*nS),finals=new Float64Array(nRuns),bust=new Int32Array(nRuns);
+  // a run can only bet what it has left, and stops for good once it can't cover the lowest bet in the ramp
+  const B0=cfg.bank>0?cfg.bank:Infinity,minBet=Math.min(...[base,...steps.map(a=>a.units)].filter(u=>u>0),Infinity)*cfg.unit;
   const unit=cfg.unit,eN=new Float64Array(21),eS=new Float64Array(21),eQ=new Float64Array(21),eM=new Float64Array(21),eC=new Float64Array(21);
   let sumX=0,sumX2=0,played=0,sumBet=0,pc=0;
   for(let run=0;run<nRuns;run++){
     shuffle();seated=mode!=='back';inShoe=0;
-    let bank=0,mn=0;const off=run*nS;samples[off]=0;
+    let bank=0,out=false;const off=run*nS;samples[off]=0;
     for(let i=1;i<=hands;i++){
       if(pos>=cut){shuffle();seated=mode!=='back';inShoe=0;}
       let raw=rawTC(),tcb=tcOf(raw);
@@ -683,15 +686,15 @@ function simulateRuns(cfg,nRuns,seed,onProgress){
       const nSp=u>0&&tcb>=sp2Tc?2:1;
       playRound(!seated&&nOthers>0,nSp);inShoe++;
       if(seated){let b=tcRound==='trunc'?Math.trunc(raw):Math.floor(raw+1e-9);if(b<-10)b=-10;else if(b>10)b=10;b+=10;eN[b]++;eS[b]+=rs[0];eQ[b]+=rs[0]*rs[0];if(nSp===2){eM[b]++;eC[b]+=rs[0]*rs[1];}}
-      if(u>0){const bet=u*unit*(nSp===2?sp2F:1),x=bet*(nSp===2?rs[0]+rs[1]:rs[0]);bank+=x;if(bank<mn)mn=bank;sumX+=x;sumX2+=x*x;played++;sumBet+=bet*nSp;}
+      if(u>0){const bet=u*unit*(nSp===2?sp2F:1),x=bet*(nSp===2?rs[0]+rs[1]:rs[0]);if(!out){const risk=bet*(nSp===2?ar[0]+ar[1]:ar[0]),cash=B0+bank;bank+=risk>cash?x*cash/risk:x;if(B0+bank<minBet-1e-6){out=true;bust[run]=i;}}sumX+=x;sumX2+=x*x;played++;sumBet+=bet*nSp;}
       if(i%step===0)samples[off+i/step]=bank;
       if(++pc===8192){pc=0;if(onProgress)onProgress(run*hands+i);}
     }
     if(hands%step)samples[off+nS-1]=bank;
-    finals[run]=bank;mins[run]=mn;
+    finals[run]=bank;
   }
   if(onProgress)onProgress(nRuns*hands);
-  return {nS,step,samples,finals,mins,sumX,sumX2,rounds:nRuns*hands,played,sumBet,eN,eS,eQ,eM,eC,shuffles};
+  return {nS,step,samples,finals,bust,sumX,sumX2,rounds:nRuns*hands,played,sumBet,eN,eS,eQ,eM,eC,shuffles};
 }
 return {simulateRuns,buildTables,makeDecide,TAGS};
 }
@@ -816,7 +819,7 @@ const SPREADS={
   s4:{base:1,steps:[[1,2],[2,3],[3,4]]},
   flat:{base:1,steps:[]}
 };
-const DEF=Object.assign({preset:'strip6'},PRESETS.strip6,{sys:'hilo',strat:'i18',ins:1,dest:'half',tcr:'floor',unit:25,bank:20000,spreadPre:'s12',base:1,steps:SPREADS.s12.steps.map(a=>a.slice()),pmode:'all',inTc:1,outTc:-1,sp2:0,sp2Tc:3,sp2Pct:75,others:2,hands:10000,runs:300,rph:105,alpha:7,fit:'all',plCount:0,plTotals:1,plCoach:1,plQuiz:'off',plSpeed:'normal',rmRor:13.5,rmMin:25,rmMax:1000,rmSpread:12,rmRound:5,rmHands:10000000});
+const DEF=Object.assign({preset:'strip6'},PRESETS.strip6,{sys:'hilo',strat:'i18',ins:1,dest:'half',tcr:'floor',unit:25,bank:20000,spreadPre:'s12',base:1,steps:SPREADS.s12.steps.map(a=>a.slice()),pmode:'all',inTc:1,outTc:-1,sp2:0,sp2Tc:3,sp2Pct:75,others:2,hands:50000,runs:500,rph:105,alpha:5,v:2,plCount:0,plTotals:1,plCoach:1,plQuiz:'off',plSpeed:'normal',rmRor:13.5,rmMin:25,rmMax:1000,rmSpread:12,rmRound:5,rmHands:10000000});
 const F={preset:'s',decks:'n',h17:'r',bj:'n',pen:'n',dbl:'s',das:'c',ls:'c',maxh:'n',rsa:'c',hsa:'c',others:'n',sys:'s',strat:'s',ins:'c',dest:'s',tcr:'s',unit:'n',bank:'n',spreadPre:'s',base:'n',pmode:'s',inTc:'n',outTc:'n',sp2:'c',sp2Tc:'n',sp2Pct:'n',hands:'n',runs:'n',rph:'n',alpha:'n'};
 const CNAME={hilo:'Hi-Lo',hiopt1:'Hi-Opt I',hiopt2:'Hi-Opt II',omega2:'Omega II',zen:'Zen',halves:'Wong Halves'};
 const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
@@ -886,7 +889,7 @@ function onField(e){
   else if(RULE_KEYS.includes(k)){st.preset='custom';$('preset').value='custom';}
   else if(k==='base'){st.spreadPre='custom';$('spreadPre').value='custom';}
   else if(k==='others'){st.rph=[209,139,105,84,70,60,52][v]||st.rph;$('rph').value=st.rph;}
-  if(k==='alpha'||k==='fit'){derived();drawBase();save();return;}
+  if(k==='alpha'){derived();drawBase();save();return;}
   derived();markStale();save();
   if(ui.tab==='strat'&&(k==='preset'||k==='sys'||RULE_KEYS.includes(k)))renderStrat();
   if(ui.tab==='ramp')renderOpt();
@@ -898,10 +901,10 @@ $('steps').addEventListener('click',e=>{const b=e.target.closest('[data-del]');i
 $('addStep').addEventListener('click',()=>{const ss=stepsOf(st),last=ss.length?ss[ss.length-1]:[1,st.base];st.steps.push([last[0]+1,last[1]+2]);st.spreadPre='custom';$('spreadPre').value='custom';renderSteps();derived();markStale();save();});
 
 /* ---------- Simulation ---------- */
-function cfgFrom(s){const strat=s.strat==='i18'&&s.sys!=='hilo'?'full':s.strat;return{rules:{decks:s.decks,h17:!!s.h17,bjPay:s.bj,pen:s.pen,double:s.dbl,das:!!s.das,surrender:!!s.ls,maxHands:s.maxh,rsa:!!s.rsa,hsa:!!s.hsa},count:s.sys,strat,insurance:!!s.ins,deckEst:s.dest,tcRound:s.tcr,spread:{base:s.base,steps:stepsOf(s).map(([tc,u])=>({tc,units:u}))},play:{mode:s.pmode,inTc:s.inTc,outTc:s.outTc},spots:{on:!!s.sp2,tc:s.sp2Tc,pct:s.sp2Pct},others:s.others,unit:s.unit,hands:s.hands,maxPts:500};}
+function cfgFrom(s){const strat=s.strat==='i18'&&s.sys!=='hilo'?'full':s.strat;return{rules:{decks:s.decks,h17:!!s.h17,bjPay:s.bj,pen:s.pen,double:s.dbl,das:!!s.das,surrender:!!s.ls,maxHands:s.maxh,rsa:!!s.rsa,hsa:!!s.hsa},count:s.sys,strat,insurance:!!s.ins,deckEst:s.dest,tcRound:s.tcr,spread:{base:s.base,steps:stepsOf(s).map(([tc,u])=>({tc,units:u}))},play:{mode:s.pmode,inTc:s.inTc,outTc:s.outTc},spots:{on:!!s.sp2,tc:s.sp2Tc,pct:s.sp2Pct},others:s.others,unit:s.unit,bank:s.bank,hands:s.hands,maxPts:500};}
 function clampSt(){
   const c=(v,lo,hi,d)=>isFinite(v)?Math.min(hi,Math.max(lo,v)):d;
-  st.hands=Math.round(c(st.hands,100,2e6,10000));st.runs=Math.round(c(st.runs,1,5000,300));st.unit=c(st.unit,0.01,1e7,25);st.bank=c(st.bank,1,1e10,20000);st.rph=c(st.rph,1,1000,105);st.base=c(st.base,0,1e4,1);
+  st.hands=Math.round(c(st.hands,100,2e6,50000));st.runs=Math.round(c(st.runs,1,5000,500));st.unit=c(st.unit,0.01,1e7,25);st.bank=c(st.bank,1,1e10,20000);st.rph=c(st.rph,1,1000,105);st.base=c(st.base,0,1e4,1);
 }
 const WSRC='const E=('+ENGINE.toString()+')();self.onmessage=function(e){var d=e.data;if(d==="ping"){self.postMessage("pong");return}var o=E.simulateRuns(d.cfg,d.runs,d.seed,function(n){self.postMessage({t:"p",n:n})});self.postMessage({t:"d",o:o},[o.samples.buffer])};';
 let wURL=null,wOK=null;
@@ -928,6 +931,7 @@ async function runParts(c,nRuns,total,onProg,me){
 const needCS=s=>s.strat==='full'||(s.strat==='i18'&&s.sys!=='hilo')||(!!s.ins&&s.sys!=='hilo');
 function csFlat(sc){if(!sc.flat){const ev=new Float32Array(sc.tcs.length*1800);sc.tcs.forEach((t,i)=>ev.set(t.ev,i*1800));sc.flat={ev,ins:Float32Array.from(sc.tcs.map(t=>t.ins))};}return sc.flat;}
 async function cfgReady(s){const c=cfgFrom(s);if(needCS(s))c.cs=csFlat(await waitSC());return c;}
+function rerun(){if(job)job.cancel();run();}
 async function run(){
   if(job){job.cancel();return;}
   clampSt();writeUI();save();
@@ -944,21 +948,22 @@ async function run(){
   job=null;setRunning(false);
   R=merge(parts,s);R.secs=(performance.now()-t0)/1000;
   noteTCD(R);$('saveBtn').disabled=false;$('saveBtn').textContent='Save to compare';
-  drawBase();renderStats();renderEdge();
+  drawBase();renderStats();renderEdge();if(ui.tab==='ramp')renderOpt();
 }
 function merge(parts,s){
   const nS=parts[0].nS,step=parts[0].step;let runs=0;for(const p of parts)runs+=p.finals.length;
-  const smp=new Float32Array(runs*nS),fin=new Float64Array(runs),mins=new Float64Array(runs),eN=new Float64Array(21),eS=new Float64Array(21),eQ=new Float64Array(21),eM=new Float64Array(21),eC=new Float64Array(21);
+  const smp=new Float32Array(runs*nS),fin=new Float64Array(runs),bust=new Int32Array(runs),eN=new Float64Array(21),eS=new Float64Array(21),eQ=new Float64Array(21),eM=new Float64Array(21),eC=new Float64Array(21);
   let k=0,sumX=0,sumX2=0,rounds=0,played=0,sumBet=0,shuf=0;
-  for(const p of parts){const n=p.finals.length;smp.set(p.samples,k*nS);fin.set(p.finals,k);mins.set(p.mins,k);k+=n;sumX+=p.sumX;sumX2+=p.sumX2;rounds+=p.rounds;played+=p.played;sumBet+=p.sumBet;shuf+=p.shuffles;for(let i=0;i<21;i++){eN[i]+=p.eN[i];eS[i]+=p.eS[i];eQ[i]+=p.eQ[i];eM[i]+=p.eM[i];eC[i]+=p.eC[i];}}
+  for(const p of parts){const n=p.finals.length;smp.set(p.samples,k*nS);fin.set(p.finals,k);bust.set(p.bust,k);k+=n;sumX+=p.sumX;sumX2+=p.sumX2;rounds+=p.rounds;played+=p.played;sumBet+=p.sumBet;shuf+=p.shuffles;for(let i=0;i<21;i++){eN[i]+=p.eN[i];eS[i]+=p.eS[i];eQ[i]+=p.eQ[i];eM[i]+=p.eM[i];eC[i]+=p.eC[i];}}
   const mean=new Float64Array(nS),sd=new Float64Array(nS),xs=new Float64Array(nS);
   for(let r=0;r<runs;r++){const o=r*nS;for(let j=0;j<nS;j++){const v=smp[o+j];mean[j]+=v;sd[j]+=v*v;}}
   for(let j=0;j<nS;j++){const m=mean[j]/runs;mean[j]=m;sd[j]=Math.sqrt(Math.max(0,sd[j]/runs-m*m));xs[j]=Math.min(j*step,s.hands);}
-  return{s,nS,step,runs,samples:smp,finals:fin,mins,mean,sd,xs,sumX,sumX2,rounds,played,sumBet,shuf,eN,eS,eQ,eM,eC};
+  const busts=Array.from(bust).filter(b=>b>0).sort((a,b)=>a-b);
+  return{s,nS,step,runs,samples:smp,finals:fin,bust,busts,mean,sd,xs,sumX,sumX2,rounds,played,sumBet,shuf,eN,eS,eQ,eM,eC};
 }
 function metricsOf(R){
   const s=R.s,n=R.rounds,ev=R.sumX/n,sd=Math.sqrt(Math.max(0,R.sumX2/n-ev*ev)),perHand=R.sumBet/n;
-  let ruin=0,ahead=0;for(let i=0;i<R.runs;i++){if(R.mins[i]<=-s.bank)ruin++;if(R.finals[i]>0)ahead++;}
+  let ruin=0,ahead=0;for(let i=0;i<R.runs;i++){if(R.bust[i])ruin++;if(R.finals[i]>0)ahead++;}
   const f=Array.from(R.finals).sort((a,b)=>a-b),q=p=>f[Math.min(f.length-1,Math.max(0,Math.round(p*(f.length-1))))];
   return{ev,sd,se:sd/Math.sqrt(n),avgBet:R.played?R.sumBet/R.played:0,wr:perHand>0?ev/perHand:0,n0:ev>0&&sd>0?(sd/ev)**2:Infinity,ror:ev>0&&sd>0?Math.exp(-2*ev*s.bank/(sd*sd)):1,di:sd>0?1000*ev/sd:0,hr:ev*s.rph,sdhr:sd*Math.sqrt(s.rph),ruin:ruin/R.runs,ahead:ahead/R.runs,p5:q(.05),p50:q(.5),p95:q(.95),played:R.played/n};
 }
@@ -968,24 +973,24 @@ function renderStats(){
   $('runSum').textContent=`${R.runs.toLocaleString('en-US')} runs × ${s.hands.toLocaleString('en-US')} hands · ${R.secs.toFixed(1)}s`;
   const card=([l,v,sm,k])=>`<div class="fig${k?' '+k:''}"><span>${l}</span><b>${v}</b><small>${sm}</small></div>`;
   $('stats').innerHTML=[
-    ['EV per hour',smoney(m.hr),`at ${s.rph} hands an hour`,'key'],
-    ['Win rate',(m.wr*100).toFixed(2)+'%','of your average bet'],
+    ['EV per hour',smoney(m.hr),`±${money(1.96*m.se*s.rph)} sim error · ${s.rph} hands/hr`,'key'],
+    ['Win rate',(m.wr*100).toFixed(2).replace('-',M)+'%','of your average bet'],
     ['Lifetime risk of ruin',pct(m.ror),`with a ${money(s.bank)} bankroll`,'key'],
-    ['Runs finishing ahead',pct(m.ahead,0),`median result ${smoney(m.p50)}`],
+    ['Runs finishing ahead',pct(m.ahead,0),`median result <span class="nw">${smoney(m.p50)}</span>`],
     ['Final bankroll, 5th–95th',`${cmoney(s.bank+m.p5)} – ${cmoney(s.bank+m.p95)}`,`average ${money(s.bank+R.mean[R.nS-1])}`,'sm'],
-    ['DI',di.toFixed(1),di>0?`SCORE ${(di*di).toFixed(0)}`:'SCORE —']
+    ['DI',di.toFixed(1).replace('-',M),di>0?`SCORE ${(di*di).toFixed(0)}`:'SCORE —']
   ].map(card).join('');
   $('stats2').innerHTML=[
     ['EV per 100 hands',smoney(m.ev*100),`±${money(1.96*m.se*100)} sim error (95%)`],
     ['SD per 100 hands',money(m.sd*10),`${money(m.sdhr)} per hour`],
     ['Average bet',money(m.avgBet),(s.pmode!=='all'?`played ${pct(m.played,0)} of hands`:`${(m.avgBet/s.unit).toFixed(2)} units`)+(s.sp2?' · both spots':'')],
-    ['Runs that hit $0',pct(m.ruin),`within ${cnum(s.hands)} hands`],
+    ['Runs that went broke',pct(m.ruin),`within ${cnum(s.hands)} hands`],
     ['N0 (hands)',isFinite(m.n0)?cnum(m.n0):'never',isFinite(m.n0)?`${cnum(m.n0/s.rph)} hours to beat 1σ`:'EV is not positive'],
     ['Hands per shoe',(n/R.shuf).toFixed(1),`${s.others} other player${s.others===1?'':'s'}`]
   ].map(card).join('');
   const BM=[[-Infinity,'under 6','under 36','Below the usual bar for a counting game'],[6,'6–12','36–144','Decent to strong; higher is better'],[12,'12+','144+','Very rare']];
   let bi=0;BM.forEach((x,i)=>{if(di>=x[0])bi=i;});
-  $('bench').innerHTML='<div class="bh"><span>DI</span><span>SCORE</span><span></span></div>'+BM.map((x,i)=>`<div class="${i===bi?'you':''}"><b>${x[1]}</b><b>${x[2]}</b><span>${x[3]}${i===bi?` · <em>your run: DI ${di.toFixed(1)}, SCORE ${(di*di).toFixed(0)}</em>`:''}</span></div>`).join('');
+  $('bench').innerHTML='<div class="bh"><span>DI</span><span>SCORE</span><span></span></div>'+BM.map((x,i)=>`<div class="${i===bi?'you':''}"><b>${x[1]}</b><b>${x[2]}</b><span>${x[3]}${i===bi?` · <em>your run: DI ${di.toFixed(1).replace('-',M)}${di>0?`, SCORE ${(di*di).toFixed(0)}`:''}</em>`:''}</span></div>`).join('');
 }
 function renderEdge(){
   const s=R.s;let N=0,Sm=0;for(let i=0;i<21;i++){N+=R.eN[i];Sm+=R.eS[i];}
@@ -1007,7 +1012,7 @@ function drawBase(){
   const s=R.s,B=s.bank,nS=R.nS,runs=R.runs,smp=R.samples,mean=R.mean,sd=R.sd;
   let lo=Infinity,hi=-Infinity;
   {for(let j=0;j<nS;j++){lo=Math.min(lo,mean[j]-3*sd[j]);hi=Math.max(hi,mean[j]+3*sd[j]);}}
-  lo=Math.min(lo,0)+B;hi=Math.max(hi,0)+B;
+  lo=Math.max(0,Math.min(lo,0)+B);hi=Math.max(hi,0)+B;
   const pad=(hi-lo)*0.06||1;lo-=pad;hi+=pad;
   const yt=ticks(lo,hi,Hh<380?4:6),labs=yt.v.map(v=>axis$(v,yt.step));
   const L=Math.ceil(Math.max(...labs.map(t=>g.measureText(t).width)))+14,Rm=10,T=8,Bm=28,pw=W-L-Rm,ph=Hh-T-Bm;
@@ -1021,16 +1026,18 @@ function drawBase(){
   const px=new Float32Array(nS);for(let j=0;j<nS;j++)px[j]=X(R.xs[j]);
   g.save();g.beginPath();g.rect(L,T,pw,ph);g.clip();
   g.strokeStyle=hexA(C.run,st.alpha/100);g.lineWidth=1;g.lineJoin='round';
-  for(let r=0;r<runs;r++){const o=r*nS;g.beginPath();g.moveTo(px[0],Y(B+smp[o]));for(let j=1;j<nS;j++)g.lineTo(px[j],Y(B+smp[o+j]));g.stroke();}
-  const band=(k,fill)=>{g.beginPath();for(let j=0;j<nS;j++)g.lineTo(px[j],Y(B+mean[j]+k*sd[j]));for(let j=nS-1;j>=0;j--)g.lineTo(px[j],Y(B+mean[j]-k*sd[j]));g.closePath();g.fillStyle=fill;g.fill();};
+  for(let r=0;r<runs;r++){const o=r*nS,e=R.bust[r]?Math.min(nS-1,Math.ceil(R.bust[r]/R.step)):nS-1;g.beginPath();g.moveTo(px[0],Y(B+smp[o]));for(let j=1;j<=e;j++)g.lineTo(px[j],Y(B+smp[o+j]));g.stroke();}
+  const fl=v=>Math.max(-B,v);
+  const band=(k,fill)=>{g.beginPath();for(let j=0;j<nS;j++)g.lineTo(px[j],Y(B+mean[j]+k*sd[j]));for(let j=nS-1;j>=0;j--)g.lineTo(px[j],Y(B+fl(mean[j]-k*sd[j])));g.closePath();g.fillStyle=fill;g.fill();};
   band(2,hexA(C.brand,.07));band(1,hexA(C.brand,.1));
   const line=(fn,color,w,dash)=>{g.beginPath();for(let j=0;j<nS;j++)g.lineTo(px[j],Y(B+fn(j)));g.strokeStyle=color;g.lineWidth=w;g.setLineDash(dash);g.stroke();g.setLineDash([]);};
   const hline=(y,dash,color)=>{const yy=Math.round(Y(y))+.5;g.beginPath();g.moveTo(L,yy);g.lineTo(L+pw,yy);g.strokeStyle=color;g.lineWidth=1.5;g.setLineDash(dash);g.stroke();g.setLineDash([]);};
   hline(B,[2,4],hexA(C.text,.55));
-  if(lo<0&&hi>0){hline(0,[1,5],hexA(C.mut,.9));g.fillStyle=C.mut;g.textAlign='left';g.textBaseline='bottom';g.fillText('Ruin ($0)',L+6,Y(0)-3);}
-  line(j=>mean[j]+2*sd[j],C.brand,1.5,[6,5]);line(j=>mean[j]-2*sd[j],C.brand,1.5,[6,5]);
-  line(j=>mean[j]+sd[j],C.brand,2.25,[]);line(j=>mean[j]-sd[j],C.brand,2.25,[]);
+  const nb=R.busts.length;if(lo<0&&hi>0)hline(0,[1,5],hexA(C.mut,.9));
+  line(j=>mean[j]+2*sd[j],C.brand,1.5,[6,5]);line(j=>fl(mean[j]-2*sd[j]),C.brand,1.5,[6,5]);
+  line(j=>mean[j]+sd[j],C.brand,2.25,[]);line(j=>fl(mean[j]-sd[j]),C.brand,2.25,[]);
   line(j=>mean[j],hexA(C.card,.85),6,[]);line(j=>mean[j],C.text,3,[]);
+  if(lo<0&&nb){const t=`${nb.toLocaleString('en-US')} of ${runs.toLocaleString('en-US')} runs went broke`;g.textAlign='left';g.textBaseline='bottom';g.lineWidth=4;g.strokeStyle=hexA(C.card,.9);g.strokeText(t,L+8,Y(0)-5);g.fillStyle=C.text;g.fillText(t,L+8,Y(0)-5);}
   g.restore();
   geo={L,T,pw,ph,dpr,Y,px,C};
 }
@@ -1043,8 +1050,9 @@ function hover(e){
   const B=s.bank,m=R.mean[j],d=R.sd[j],xx=px[j],g=ov.getContext('2d');
   g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,ov.width,ov.height);
   g.strokeStyle=hexA(C.text,.4);g.lineWidth=1;g.beginPath();g.moveTo(Math.round(xx)+.5,T);g.lineTo(Math.round(xx)+.5,T+ph);g.stroke();
-  [[m+2*d,C.brand,3.5],[m+d,C.brand,4.5],[m,C.text,5.5],[m-d,C.brand,4.5],[m-2*d,C.brand,3.5]].forEach(([v,c,r])=>{const y=Y(B+v);if(y<T||y>T+ph)return;g.beginPath();g.arc(xx,y,r,0,7);g.fillStyle=c;g.fill();g.lineWidth=2;g.strokeStyle=C.card;g.stroke();});
-  tip.innerHTML=`<b>Hand ${R.xs[j].toLocaleString('en-US')}</b> · ${cnum(R.xs[j]/s.rph)} hrs<br>Average ${money(B+m)}<br>±1σ ${money(B+m-d)} to ${money(B+m+d)}<br>±2σ ${money(B+m-2*d)} to ${money(B+m+2*d)}`;
+  [[m+2*d,C.brand,3.5],[m+d,C.brand,4.5],[m,C.text,5.5],[m-d,C.brand,4.5],[m-2*d,C.brand,3.5]].forEach(([v,c,r])=>{const y=Y(B+v);if(v<-B||y<T||y>T+ph)return;g.beginPath();g.arc(xx,y,r,0,7);g.fillStyle=c;g.fill();g.lineWidth=2;g.strokeStyle=C.card;g.stroke();});
+  let nb=0;while(nb<R.busts.length&&R.busts[nb]<=R.xs[j])nb++;
+  tip.innerHTML=`<b>Hand ${R.xs[j].toLocaleString('en-US')}</b> · ${cnum(R.xs[j]/s.rph)} hrs<br>Average ${money(B+m)}<br>±1σ ${money(Math.max(0,B+m-d))} to ${money(B+m+d)}<br>±2σ ${money(Math.max(0,B+m-2*d))} to ${money(B+m+2*d)}${nb?`<br>Broke by now ${pct(nb/R.runs,nb/R.runs<.1?1:0)}`:''}`;
   tip.style.display='block';
   const tw=tip.offsetWidth;let left=xx+14;if(left+tw>plot.clientWidth-4)left=xx-14-tw;if(left<4)left=4;
   tip.style.left=left+'px';tip.style.top=(T+6)+'px';
@@ -1255,24 +1263,25 @@ function renderOpt(){
   // risk falls as a tiny (losing) ramp grows into a winning one, then rises again: find the safest ramp, then the biggest one still within target
   let note='';const G=[];for(let k=0;k<=240;k++)G.push(1e-4*Math.pow(2e5,k/240));
   const rr=G.map(c=>met(ramp(c)).ror);let ks=0;rr.forEach((v,k)=>{if(v<rr[ks])ks=k;});
-  let lo=G[ks];
-  if(rr[ks]>tgt)note=` Your target can’t be reached here: the lowest risk any ramp gets with this bankroll and table minimum is ${pct(rr[ks])}, so this is that ramp. Raise the bankroll, lower the minimum, or sit out negative counts.`;
+  let lo=G[ks];const lose=rr[ks]>=1;
+  if(lose){let be=-Infinity;for(const c of G){const e=met(ramp(c)).ev;if(e>be+1e-9){be=e;lo=c;}}}
+  else if(rr[ks]>tgt)note=` Your target can’t be reached here: the lowest risk any ramp gets with this bankroll and table minimum is ${pct(rr[ks])}, so this is that ramp. Raise the bankroll, lower the minimum, or sit out negative counts.`;
   else{let k=ks;while(k<240&&rr[k+1]<=tgt)k++;lo=G[k];if(k===240)note=' The table maximum or spread cap binds before you reach that risk, so this is the most aggressive ramp allowed.';else{let a=G[k],b=G[k+1];for(let it=0;it<40;it++){const m=Math.sqrt(a*b);if(met(ramp(m)).ror<=tgt)a=m;else b=m;}lo=a;}}
   const opt=ramp(lo),mo=met(opt),cur=rows.map(r=>ok(r)?unitsAt(s,r.tc)*s.unit:0),mc=met(cur);
   OPT={rows,opt,mn};
   $('rmCmpSub').textContent=`Both worked out from the same measured edge and variance${sp?`, playing 2 spots at ${Math.round(sf*100)}% each from TC ${fmtTc(spTc)} like your Simulator setup`:', one spot'}.`;
   $('rmHead').textContent=mo.ev>0?`${smoney(mo.hr)} an hour at ${pct(mo.ror)} risk of ruin`:'No ramp beats this game';
   $('rmSub').textContent=`From ${cnum(N)} hands (${TCD.src==='measured'?'measurement run':'last Simulator run'}) · ${mo.lo?`${+(mo.hi/mo.lo).toFixed(1)}× spread, ${d0(mo.lo)} to ${d0(mo.hi)}`:''}`;
-  const R2=[['EV per hour',x=>smoney(x.hr),x=>x.hr,1],['SD per hour',x=>money(x.sdhr),x=>0,0],['DI',x=>x.di.toFixed(1),x=>x.di,1],['SCORE',x=>x.di>0?(x.di*x.di).toFixed(0):'—',x=>x.di,1],['Risk of ruin',x=>pct(x.ror),x=>-x.ror,1],['Spread',x=>x.lo?`${+(x.hi/x.lo).toFixed(1)}×`:'—',x=>0,0]];
-  $('rmCmp').innerHTML='<thead><tr><th></th><th class="r">Your ramp</th><th class="r">Optimal</th></tr></thead><tbody>'+R2.map(([l,f,g,b])=>{const bc=b&&g(mc)>g(mo)?1:b&&g(mo)>g(mc)?2:0;return `<tr><td>${l}</td><td class="r${bc===1?' best':''}">${f(mc)}</td><td class="r${bc===2?' best':''}">${f(mo)}</td></tr>`;}).join('')+'</tbody>';
+  const R2=[['EV per hour',x=>smoney(x.hr),x=>x.hr,1],['SD per hour',x=>money(x.sdhr),x=>0,0],['DI',x=>x.di.toFixed(1).replace('-',M),x=>x.di,1],['SCORE',x=>x.di>0?(x.di*x.di).toFixed(0):'—',x=>Math.max(0,x.di),1],['Risk of ruin',x=>pct(x.ror),x=>-x.ror,1],['Spread',x=>x.lo?`${+(x.hi/x.lo).toFixed(1)}×`:'—',x=>0,0]];
+  $('rmCmp').innerHTML='<thead><tr><th></th><th class="r">Your ramp</th><th class="r">'+(lose?'Loses least':'Optimal')+'</th></tr></thead><tbody>'+R2.map(([l,f,g,b])=>{const bc=b&&g(mc)>g(mo)?1:b&&g(mo)>g(mc)?2:0;return `<tr><td>${l}</td><td class="r${bc===1?' best':''}">${f(mc)}</td><td class="r${bc===2?' best':''}">${f(mo)}</td></tr>`;}).join('')+'</tbody>';
   const top=Math.max(...opt,1e-9);
-  $('rmT').innerHTML='<thead><tr><th>True count</th><th class="r">Share</th><th class="r">Edge</th><th>Optimal bet</th><th class="r">Yours</th></tr></thead><tbody>'+rows.filter(r=>r.n/na>=0.0005).map(r=>{const i=rows.indexOf(r),b=opt[i];return `<tr><td>${r.tc<=-10?'≤ '+M+'10':r.tc>=10?'≥ +10':fmtTc(r.tc)}</td><td class="r">${pct(r.n/N)}</td><td class="r">${sg(r.es)}</td><td>${b?`<span class="rb" style="width:${Math.max(3,b/top*44).toFixed(0)}px"></span>${d0(b)}`:'<span style="color:var(--text-muted)">out</span>'}</td><td class="r">${cur[i]?d0(cur[i]):'out'}</td></tr>`;}).join('')+'</tbody>';
-  $('rmFoot').textContent=`Bets below the cap are ${(lo*100).toFixed(0)}% of full Kelly${lo>1.05?', more than Kelly because the max bet or spread cap holds down the high counts and the risk target leaves room':''}. Edges at thin counts are pulled toward a straight-line fit.${sp?` From TC ${fmtTc(spTc)} up, the bet shown is the ramp bet; each of your 2 spots bets ${Math.round(sf*100)}% of it (spot results correlate at ${rho.toFixed(2)}).`:''}${note}`;
+  $('rmT').innerHTML='<thead><tr><th>True count</th><th class="r">Share</th><th class="r">Edge</th><th>'+(lose?'Loses least':'Optimal bet')+'</th><th class="r">Yours</th></tr></thead><tbody>'+rows.filter(r=>r.n/na>=0.0005).map(r=>{const i=rows.indexOf(r),b=opt[i];return `<tr><td>${r.tc<=-10?'≤ '+M+'10':r.tc>=10?'≥ +10':fmtTc(r.tc)}</td><td class="r">${pct(r.n/N)}</td><td class="r">${sg(r.es)}</td><td>${b?`<span class="rb" style="width:${Math.max(3,b/top*44).toFixed(0)}px"></span>${d0(b)}`:'<span style="color:var(--text-muted)">out</span>'}</td><td class="r">${cur[i]?d0(cur[i]):'out'}</td></tr>`;}).join('')+'</tbody>';
+  $('rmFoot').textContent=lose?'Every ramp loses with this table minimum and max spread, so this is the one that loses least per hour. A bigger spread or sitting out negative counts could change that.':`Bets below the cap are ${(lo*100).toFixed(0)}% of full Kelly${lo>1.05?', more than Kelly because the max bet or spread cap holds down the high counts and the risk target leaves room':''}. Edges at thin counts are pulled toward a straight-line fit.${sp?` From TC ${fmtTc(spTc)} up, the bet shown is the ramp bet; each of your 2 spots bets ${Math.round(sf*100)}% of it (spot results correlate at ${rho.toFixed(2)}).`:''}${note}`;
   $('rmUse').disabled=!(mo.ev>0);
 }
 $('rmRun').addEventListener('click',measure);
 $('rampView').addEventListener('input',e=>{const p=RMK.find(x=>x[0]===e.target.id);if(!p)return;const v=parseFloat(e.target.value);if(!isFinite(v))return;st[p[1]]=v;if(p[1]==='bank')$('bank').value=v;save();renderOpt();});
-$('rmUse').addEventListener('click',()=>{if(!OPT)return;const pr=[];let prev=null;OPT.rows.forEach((r,i)=>{const b=OPT.opt[i];if(!b)return;const u=+(b/OPT.mn).toFixed(2);if(prev===null){st.base=u;prev=u;}else if(u!==prev){pr.push([r.tc,u]);prev=u;}});st.unit=OPT.mn;st.steps=pr;st.spreadPre='custom';writeUI();save();setTab('sim');run();});
+$('rmUse').addEventListener('click',()=>{if(!OPT)return;const pr=[];let prev=null;OPT.rows.forEach((r,i)=>{const b=OPT.opt[i];if(!b)return;const u=+(b/OPT.mn).toFixed(2);if(prev===null){st.base=u;prev=u;}else if(u!==prev){pr.push([r.tc,u]);prev=u;}});st.unit=OPT.mn;st.steps=pr;st.spreadPre='custom';writeUI();save();setTab('sim');rerun();});
 
 /* ---------- Compare ---------- */
 let CMP=[];
@@ -1281,14 +1290,14 @@ function saveCmp(){try{localStorage.setItem('bjsim.cmp',JSON.stringify(CMP));}ca
 function saveRun(){if(!R)return;const m=metricsOf(R);CMP.push({id:Date.now(),name:`Setup ${CMP.length+1}`,s:R.s,m:{hr:m.hr,sdhr:m.sdhr,wr:m.wr,di:m.di,ror:m.ror,n0:m.n0,avgBet:m.avgBet},hands:R.rounds});if(CMP.length>12)CMP.shift();saveCmp();$('saveBtn').disabled=true;$('saveBtn').textContent='Saved';}
 function renderCmp(){
   if(!CMP.length){$('cmpT').innerHTML='<tbody><tr><td style="white-space:normal;color:var(--text-muted);font-weight:500">No saved runs yet. Run the Simulator and press Save to compare.</td></tr></tbody>';$('cmpFoot').textContent='';return;}
-  const C=[['EV / hr',c=>c.m.hr,smoney,1],['SD / hr',c=>c.m.sdhr,money,0],['Win rate',c=>c.m.wr,v=>(v*100).toFixed(2)+'%',1],['DI',c=>c.m.di,v=>v.toFixed(1),1],['SCORE',c=>c.m.di>0?c.m.di*c.m.di:0,v=>v>0?v.toFixed(0):'—',1],['Risk of ruin',c=>c.m.ror,v=>pct(v),-1],['N0 hours',c=>(c.m.n0==null?Infinity:c.m.n0)/c.s.rph,v=>isFinite(v)?cnum(v):'never',-1],['Avg bet',c=>c.m.avgBet,money,0]];
+  const C=[['EV / hr',c=>c.m.hr,smoney,1],['SD / hr',c=>c.m.sdhr,money,0],['Win rate',c=>c.m.wr,v=>(v*100).toFixed(2).replace('-',M)+'%',1],['DI',c=>c.m.di,v=>v.toFixed(1).replace('-',M),1],['SCORE',c=>c.m.di>0?c.m.di*c.m.di:0,v=>v>0?v.toFixed(0):'—',1],['Risk of ruin',c=>c.m.ror,v=>pct(v),-1],['N0 hours',c=>(c.m.n0==null?Infinity:c.m.n0)/c.s.rph,v=>isFinite(v)?cnum(v):'never',-1],['Avg bet',c=>c.m.avgBet,money,0]];
   const best=C.map(([,g,,d])=>d?CMP.reduce((b,c)=>d*g(c)>d*g(b)?c:b,CMP[0]).id:null),mx=Math.max(...CMP.map(c=>c.m.di*c.m.di),1e-9);
   $('cmpT').innerHTML='<thead><tr><th>Setup</th>'+C.map(x=>`<th class="r">${x[0]}</th>`).join('')+'<th></th></tr></thead><tbody>'+CMP.map(c=>`<tr><td><input class="cmpn" data-id="${c.id}" value="${esc(c.name)}" aria-label="Setup name"><small class="d">${esc(shortDesc(c.s))}</small></td>`+C.map(([,g,f],i)=>`<td class="r${best[i]===c.id&&CMP.length>1?' best':''}">${i===4?`<span class="rb" style="width:${Math.max(2,g(c)/mx*40).toFixed(0)}px"></span>`:''}${f(g(c))}</td>`).join('')+`<td><button type="button" class="x2" data-load="${c.id}">Load</button> <button type="button" class="x2" data-del="${c.id}" aria-label="Remove">×</button></td></tr>`).join('')+'</tbody>';
   $('cmpFoot').textContent='Plum marks the best value in each column. Every setup is measured per hand dealt, so sitting out and wonging are charged for the time you spend watching. Saved runs stay in this browser.';
 }
 $('saveBtn').addEventListener('click',saveRun);
 $('cmpT').addEventListener('change',e=>{const el=e.target.closest('.cmpn');if(!el)return;const c=CMP.find(x=>x.id===+el.dataset.id);if(c){c.name=el.value.slice(0,40);saveCmp();}});
-$('cmpT').addEventListener('click',e=>{const l=e.target.closest('[data-load]'),d=e.target.closest('[data-del]');if(l){const c=CMP.find(x=>x.id===+l.dataset.load);if(!c)return;st=Object.assign({},DEF,JSON.parse(JSON.stringify(c.s)));writeUI();save();setTab('sim');run();}else if(d){CMP=CMP.filter(x=>x.id!==+d.dataset.del);saveCmp();renderCmp();}});
+$('cmpT').addEventListener('click',e=>{const l=e.target.closest('[data-load]'),d=e.target.closest('[data-del]');if(l){const c=CMP.find(x=>x.id===+l.dataset.load);if(!c)return;st=Object.assign({},DEF,JSON.parse(JSON.stringify(c.s)));writeUI();save();setTab('sim');rerun();}else if(d){CMP=CMP.filter(x=>x.id!==+d.dataset.del);saveCmp();renderCmp();}});
 
 /* ---------- Play ---------- */
 const ENG=ENGINE();
@@ -1306,14 +1315,14 @@ const spd=()=>({slow:560,normal:320,fast:150})[st.plSpeed]||320;
 function plDblOK(v,soft){return st.dbl==='any'||(!soft&&(st.dbl==='9'?v>=9&&v<=11:v===10||v===11));}
 function plDr(){let dr=(PL.nC-PL.pos)/52;if(st.dest==='half')dr=Math.max(.5,Math.round(dr*2)/2);else if(st.dest==='full')dr=Math.max(1,Math.round(dr));else if(dr<.25)dr=.25;return dr;}
 function plTC(){const t=PL.rc/plDr();return st.tcr==='floor'?Math.floor(t+1e-9):st.tcr==='trunc'?Math.trunc(t):Math.round(t*10)/10;}
-function plNewShoe(){const a=[];for(let d=0;d<st.decks;d++)for(let s=0;s<4;s++)for(let r=1;r<=13;r++)a.push({r,s});const rnd=new Uint32Array(a.length);crypto.getRandomValues(rnd);for(let i=a.length-1;i>0;i--){const j=rnd[i]%(i+1);[a[i],a[j]]=[a[j],a[i]];}PL.shoe=a;PL.nC=a.length;PL.pos=1;PL.rc=0;PL.cut=Math.max(13,Math.min(a.length-1,Math.round(a.length*st.pen/100)));}
+function plNewShoe(){const a=[];for(let d=0;d<st.decks;d++)for(let s=0;s<4;s++)for(let r=1;r<=13;r++)a.push({r,s});const rnd=new Uint32Array(a.length);crypto.getRandomValues(rnd);for(let i=a.length-1;i>0;i--){const j=rnd[i]%(i+1);[a[i],a[j]]=[a[j],a[i]];}PL.shoe=a;PL.nC=a.length;PL.left=false;PL.inShoe=0;PL.pos=1;PL.rc=0;PL.cut=Math.max(13,Math.min(a.length-1,Math.round(a.length*st.pen/100)));}
 function plDraw(up=true){if(PL.pos>=PL.nC)plNewShoe();const c=Object.assign({},PL.shoe[PL.pos++]);c.id=++PL.cid;c.down=!up;if(up)PL.rc+=PL.tags[cvl(c.r)];return c;}
 function plReveal(c){if(!c||!c.down)return;c.down=false;c.flip=true;PL.rc+=PL.tags[cvl(c.r)];}
 function plTcAt(arr,tc){const x=Math.min(10,Math.max(-8,tc))+8,a=Math.floor(x),f=x-a,b=a<18?a+1:a;return arr(a)*(1-f)+arr(b)*f;}
 const plEdge=tc=>SC?plTcAt(i=>SC.tcs[i].game,tc):0;
 const plInsEV=tc=>SC?plTcAt(i=>SC.tcs[i].ins,tc):0;
 function plInsWant(tc){if(!st.ins)return false;const c=PL.cfg;if(c&&c.cs&&(c.strat==='full'||st.sys!=='hilo'))return plInsEV(tc)>0;return st.sys==='hilo'&&tc>=3;}
-function plWant(tc){if(st.pmode!=='all'&&tc<st.outTc)return{w:0,alt:null};const w=unitsAt(st,tc)*st.unit;return{w,alt:st.pmode==='back'&&tc<st.inTc?0:null};}
+function plWant(tc){if(st.pmode!=='all'&&(tc<st.outTc||(st.pmode==='leave'&&PL.left)))return{w:0,alt:null};const w=Math.min(unitsAt(st,tc)*st.unit,PL.bank==null?Infinity:PL.bank);return{w,alt:st.pmode==='back'&&tc<st.inTc?0:null};}
 function plEV(o,up,tc,mv){if(!SC)return NaN;const j=up===1?9:up-2;let row;if(o.P&&o.pv)row=26+(o.pv===1?9:o.pv-2);else if(o.v.soft){if(o.v.t<13||o.v.t>20)return NaN;row=o.v.t+4;}else{if(o.v.t<5||o.v.t>20)return NaN;row=o.v.t-5;}const c=(row*10+j)*5+EVI[mv];return plTcAt(i=>SC.tcs[i].ev[c],tc);}
 async function plPrepare(){
   if(PL.preparing)return;PL.preparing=true;$('pMsg').textContent='Getting the strategy ready for these rules…';plPhase('wait');
@@ -1322,12 +1331,13 @@ async function plPrepare(){
   PL.ready=true;plNewShoe();PL.seats=[];PL.dealer=[];PL.shown.clear();$('pMsg').textContent='';plRender();plPhase('bet');
 }
 function plStat(){
+  if(PL.log&&!PL.log.rounds&&!PL.busy)PL.bank=st.bank;
   const L=PL.log||plNewLog();let t=`<span>Bankroll <b>${money(PL.bank==null?st.bank:PL.bank)}</b></span><span>Session <b>${smoney(L.net)}</b></span><span>Hands <b>${L.hands}</b></span>`;
   if(PL.ready&&st.plCount)t+=`<span>Running count <b>${fmtRC(PL.rc)}</b></span><span>Decks left <b>${plDr().toFixed(1)}</b></span><span>True count <b>${fmtT(plTC())}</b></span>`;
   if(PL.ready&&PL.pos>=PL.cut)t+='<span><b>Cut card is out:</b> shuffle before the next hand</span>';
   $('pStat').innerHTML=t;
   $('pBetV').textContent=`${d0(PL.bet)} · ${+(PL.bet/st.unit).toFixed(2)} units`;
-  const w=PL.ready?plWant(plTC()).w:0;$('pBetH').textContent=PL.ready&&st.plCoach&&st.plCount?`Your ramp says ${w?d0(w):'sit out'}`:'';
+  const w=PL.ready?(PL.pos>=PL.cut?Math.min(unitsAt(st,0)*st.unit,PL.bank):plWant(plTC()).w):0;$('pBetH').textContent=PL.ready&&st.plCoach&&st.plCount?`Your ramp says ${w?d0(w):'sit out'}`:'';
 }
 function plToast(t,k){const e=$('ptoast');e.textContent=t;e.className='ptoast on'+(k?' '+k:'');clearTimeout(PL.tt);PL.tt=setTimeout(()=>{e.className='ptoast';},k==='bad'?2600:1500);}
 function plPhase(p,o){
@@ -1389,11 +1399,11 @@ async function plSweep(){
 }
 function plOpts(s,hd){
   const v=hv(hd.cards);if(v.t>21){hd.bust=true;hd.done=true;return{done:true};}
-  const pv=hd.cards.length===2&&cvl(hd.cards[0].r)===cvl(hd.cards[1].r)?cvl(hd.cards[0].r):0,nh=s.hands.length;
-  const P=pv>0&&nh<st.maxh&&(pv!==1||!hd.splitAces||!!st.rsa);
+  const pv=hd.cards.length===2&&cvl(hd.cards[0].r)===cvl(hd.cards[1].r)?cvl(hd.cards[0].r):0,nh=s.hands.length,afford=!s.you||s.standIn||s.hands.reduce((a,x)=>a+x.bet,0)+PL.ins+hd.bet<=PL.bank+1e-9;
+  const P=pv>0&&afford&&nh<st.maxh&&(pv!==1||!hd.splitAces||!!st.rsa);
   if(hd.splitAces&&!st.hsa){if(P)return{v,pv,H:false,S:true,D:false,P:true,R:false};hd.done=true;return{done:true};}
   if(v.t===21){hd.done=true;return{done:true};}
-  return{v,pv,H:true,S:true,D:hd.cards.length===2&&(!hd.split||!!st.das)&&!hd.splitAces&&plDblOK(v.t,v.soft),P,R:!!st.ls&&nh===1&&hd.cards.length===2&&!hd.split};
+  return{v,pv,H:true,S:true,D:afford&&hd.cards.length===2&&(!hd.split||!!st.das)&&!hd.splitAces&&plDblOK(v.t,v.soft),P,R:!!st.ls&&nh===1&&hd.cards.length===2&&!hd.split};
 }
 async function plApply(s,hi,a,sp){
   const hd=s.hands[hi];
@@ -1438,7 +1448,7 @@ async function plDeal(sit){
   await plSweep();
   if(PL.pos>=PL.cut){if(st.plQuiz!=='off')await plQuiz('End of the shoe. Before the shuffle:');plToast('Shuffling');await pwait(800);plNewShoe();plRender();}
   else if(st.plQuiz==='ten'&&PL.since>=10)await plQuiz('Count check');
-  const L=PL.log,tc0=plTC(),want=plWant(tc0);
+  const L=PL.log,tc0=plTC();if(st.pmode==='leave'&&PL.inShoe>0&&tc0<st.outTc)PL.left=true;PL.inShoe++;const want=plWant(tc0);
   let score=0;
   if(Math.abs(bet-want.w)<=Math.max(1,want.w*0.02)||(want.alt===0&&bet===0))score=1;
   else if(bet>0&&want.w>0){const a=unitsAt(st,tc0-1)*st.unit,b=unitsAt(st,tc0+1)*st.unit;if(bet>=Math.min(a,b)-1&&bet<=Math.max(a,b)+1)score=0.5;}
@@ -1453,7 +1463,7 @@ async function plDeal(sit){
   for(const s of PL.seats){s.hands[0].cards.push(plDraw());plRender();await pwait(sp);}
   PL.dealer.push(plDraw(false));plRender();await pwait(sp);
   const up=cvl(PL.dealer[0].r);
-  if(up===1&&!sit){const t=plTC(),w=plInsWant(t),took=await plAsk('ins');L.ins.push({hand:L.rounds+1,desc:'Insurance',tc:t,want:w,took,ok:took===w,cost:took===w?0:Math.abs(plInsEV(t))*bet/2});
+  if(up===1&&!sit&&bet*1.5<=PL.bank+1e-9){const t=plTC(),w=plInsWant(t),took=await plAsk('ins');L.ins.push({hand:L.rounds+1,desc:'Insurance',tc:t,want:w,took,ok:took===w,cost:took===w?0:Math.abs(plInsEV(t))*bet/2});
     if(st.plCoach)plToast(took===w?`✓ ${w?'Insurance pays at this count':'Right to skip insurance'}`:`✗ ${w?'Insurance pays at this count':'Insurance loses at this count'} (TC ${fmtT(t)})`,took===w?'good':'bad');
     if(took)PL.ins=bet/2;}
   const hole=cvl(PL.dealer[1].r);
@@ -1477,7 +1487,7 @@ async function plEnd(){
   if(!you.standIn){for(const hd of you.hands)net+=hd.res||0;net+=you.insRes||0;L.hands++;}
   L.rounds++;L.net+=net;PL.bank+=net;PL.since++;plRender();
   if(!you.standIn)setTimeout(()=>plToast(net>0?`You win ${d0(net)}`:net<0?`You lose ${d0(-net)}`:'Push',net>0?'good':''),st.plCoach?1100:150);
-  PL.busy=false;
+  PL.busy=false;if(PL.bet>PL.bank)PL.bet=Math.max(0,Math.floor(PL.bank));$('pMsg').textContent=PL.bank<1?'You’re out of money. Grade your session, or start a new one to reload your bankroll.':'';
   if(PL.key!==plKey()){PL.ready=false;plPrepare();return;}
   plPhase('bet');
 }
@@ -1511,7 +1521,7 @@ $('piY').addEventListener('click',()=>plAnswer(true));$('piN').addEventListener(
 for(const k of ['H','S','D','P','R'])$('pa'+k).addEventListener('click',()=>plAnswer(k));
 $('pQuiz').addEventListener('submit',e=>{e.preventDefault();plAnswer({rc:parseFloat($('pqRC').value),tc:parseFloat($('pqTC').value)});});
 $('pGrade').addEventListener('click',()=>{plReport();$('pReport').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});});
-$('pNew').addEventListener('click',()=>{if(PL.busy)return;PL.log=plNewLog();PL.bank=st.bank;PL.since=0;$('pReport').hidden=true;plNewShoe();PL.seats=[];PL.dealer=[];PL.shown.clear();plRender();plStat();});
+$('pNew').addEventListener('click',()=>{if(PL.busy)return;PL.log=plNewLog();PL.bank=st.bank;PL.bet=Math.min(st.unit,st.bank);PL.since=0;$('pMsg').textContent='';$('pReport').hidden=true;plNewShoe();PL.seats=[];PL.dealer=[];PL.shown.clear();plRender();plStat();});
 $('playView').addEventListener('change',e=>{const p=PLK.find(x=>x[0]===e.target.id);if(!p)return;st[p[0]]=p[1]==='c'?(e.target.checked?1:0):e.target.value;save();plStat();plRender();});
 addEventListener('keydown',e=>{
   if(ui.tab!=='play'||e.metaKey||e.ctrlKey||e.altKey)return;const tg=e.target.tagName;if(tg==='INPUT'||tg==='SELECT'||tg==='TEXTAREA')return;const k=e.key.toLowerCase();
@@ -1530,7 +1540,7 @@ function setTab(t){
   $('ctl').hidden=ui.tab==='cmp';document.querySelector('.page').classList.toggle('solo',ui.tab==='cmp');
   document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===ui.tab));
   const hs=TABS[ui.tab][1];if(location.hash!==hs){try{history.replaceState(null,'',hs);}catch(e){}}
-  if(ui.tab==='strat')renderStrat();else if(ui.tab==='play')plEnter();else if(ui.tab==='ramp')renderOpt();else if(ui.tab==='cmp')renderCmp();else drawBase();
+  if(ui.tab==='strat')renderStrat();else if(ui.tab==='play')plEnter();else if(ui.tab==='ramp')renderOpt();else if(ui.tab==='cmp')renderCmp();else{drawBase();if(!R&&!job)setTimeout(()=>{if(!R&&!job&&ui.tab==='sim')run();},0);}
   save();
 }
 document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>setTab(b.dataset.page)));
@@ -1547,6 +1557,8 @@ function boot(d){
   let saved=null,su=null;try{saved=JSON.parse(localStorage.getItem('bjsim.v1')||'null');su=JSON.parse(localStorage.getItem('bjsim.ui')||'null');}catch(e){}
   st=Object.assign({},DEF,saved&&typeof saved==='object'?saved:{},d&&d.st?d.st:{});
   if(saved&&saved.wong!==undefined&&saved.pmode===undefined){st.pmode=saved.wong?(saved.wongMode==='leave'?'leave':'sit'):'all';if(isFinite(saved.wongTc))st.outTc=saved.wongTc;}
+  if(saved&&!(saved.v>=2)){if(saved.hands===10000&&saved.runs===300){st.hands=DEF.hands;st.runs=DEF.runs;if(saved.alpha===7)st.alpha=DEF.alpha;}delete st.fit;}
+  st.v=2;
   if(saved&&saved.dev!==undefined&&saved.strat===undefined)st.strat=saved.dev?'i18':'basic';
   try{CMP=JSON.parse(localStorage.getItem('bjsim.cmp')||'[]');if(!Array.isArray(CMP))CMP=[];}catch(e){CMP=[];}
   if(!Array.isArray(st.steps))st.steps=DEF.steps.map(a=>a.slice());
@@ -1555,7 +1567,6 @@ function boot(d){
   if(!['0','i18','3','5','all'].includes(ui.rng))ui.rng='5';
   writeUI();
   setTab(tabOfHash(location.hash)||ui.tab);
-  run();
   startStrat();
 }
 const HOT=window.claude&&window.claude.hot;
